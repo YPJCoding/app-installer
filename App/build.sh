@@ -9,14 +9,24 @@ CONTENTS_DIR="$APP_DIR/Contents"
 SIGN_IDENTITY="${APP_IDENTITY:--}"
 
 cd "$ROOT_DIR"
-swift build
+
+# macOS 27 SDK 把 @State 等 SwiftUI 属性包装器改成了编译器宏，
+# 其实现插件 SwiftUIMacros 只随 Xcode 提供，Command Line Tools 没有。
+# 缺少插件时回退到仍使用普通属性包装器的 macOS 26 SDK 构建。
+SDK_ARGS=()
+if [[ ! -e "$(xcode-select -p)/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]] \
+    && [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
+    SDK_ARGS=(--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk)
+fi
+
+swift build "${SDK_ARGS[@]}"
 
 rm -rf "$APP_DIR"
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources" "$CONTENTS_DIR/Frameworks"
-swift build -c release --arch arm64 --scratch-path .build/release-arm64
-swift build -c release --arch x86_64 --scratch-path .build/release-x86_64
-ARM_BIN_DIR="$(swift build -c release --arch arm64 --scratch-path .build/release-arm64 --show-bin-path)"
-INTEL_BIN_DIR="$(swift build -c release --arch x86_64 --scratch-path .build/release-x86_64 --show-bin-path)"
+swift build -c release --arch arm64 --scratch-path .build/release-arm64 "${SDK_ARGS[@]}"
+swift build -c release --arch x86_64 --scratch-path .build/release-x86_64 "${SDK_ARGS[@]}"
+ARM_BIN_DIR="$(swift build -c release --arch arm64 --scratch-path .build/release-arm64 --show-bin-path "${SDK_ARGS[@]}")"
+INTEL_BIN_DIR="$(swift build -c release --arch x86_64 --scratch-path .build/release-x86_64 --show-bin-path "${SDK_ARGS[@]}")"
 lipo -create "$ARM_BIN_DIR/AppInstaller" "$INTEL_BIN_DIR/AppInstaller" \
     -output "$CONTENTS_DIR/MacOS/AppInstaller"
 chmod 755 "$CONTENTS_DIR/MacOS/AppInstaller"

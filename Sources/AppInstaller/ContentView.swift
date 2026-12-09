@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var state = AppState()
     @State private var isDropTarget = false
+    @State private var copiedDeviceID: Device.ID?
 
     var body: some View {
         HSplitView {
@@ -51,8 +52,25 @@ struct ContentView: View {
                             .frame(width: 30, height: 30)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(device.name).fontWeight(.medium).lineLimit(1)
-                            Text(device.subtitle).font(.caption).foregroundStyle(.secondary)
+                            Text(device.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             Text(device.id).font(.caption2.monospaced()).foregroundStyle(.tertiary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if device.platform == .harmonyOS, let udid = device.udid, !udid.isEmpty {
+                            let isCopied = copiedDeviceID == device.id
+                            Button {
+                                copyUDID(udid, for: device.id)
+                            } label: {
+                                Label(
+                                    isCopied ? "已复制" : "复制 UDID",
+                                    systemImage: isCopied ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.caption2)
+                                .labelStyle(.titleAndIcon)
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(isCopied ? .green : .secondary)
+                            .help("复制鸿蒙设备 64 位 UDID")
                         }
                     }
                     .padding(.vertical, 4).tag(device.id)
@@ -80,12 +98,12 @@ struct ContentView: View {
                 .foregroundStyle(isDropTarget ? Color.accentColor : .secondary)
             if let package = state.package {
                 Text(package.displayName).font(.title2.weight(.semibold)).lineLimit(1)
-                Label(package.platform == .android ? "Android APK" : "iOS IPA", systemImage: package.platform.symbol)
+                Label(package.platform.packageTypeName, systemImage: package.platform.symbol)
                     .foregroundStyle(.secondary)
-                if package.platform == .android { androidOptions }
+                installOptionsView(for: package.platform)
                 compatibilityNotice(package)
             } else {
-                Text("将 APK / IPA 拖到这里").font(.title2.weight(.semibold))
+                Text("将 APK / IPA / HAP 拖到这里").font(.title2.weight(.semibold))
                 Text("也可以点击下方按钮选择安装包").foregroundStyle(.secondary)
                 Button("选择安装包…") { state.choosePackage() }.buttonStyle(.bordered)
             }
@@ -112,13 +130,24 @@ struct ContentView: View {
         } isTargeted: { isDropTarget = $0 }
     }
 
-    private var androidOptions: some View {
-        HStack(spacing: 18) {
-            Toggle("覆盖安装", isOn: $state.options.replaceExisting)
-            Toggle("允许降级", isOn: $state.options.allowDowngrade)
-            Toggle("自动授予权限", isOn: $state.options.grantPermissions)
+    @ViewBuilder
+    private func installOptionsView(for platform: DevicePlatform) -> some View {
+        switch platform {
+        case .android:
+            HStack(spacing: 18) {
+                Toggle("覆盖安装", isOn: $state.options.replaceExisting)
+                Toggle("允许降级", isOn: $state.options.allowDowngrade)
+                Toggle("自动授予权限", isOn: $state.options.grantPermissions)
+            }
+            .toggleStyle(.checkbox)
+        case .harmonyOS:
+            HStack(spacing: 18) {
+                Toggle("覆盖安装 (-r)", isOn: $state.options.replaceExisting)
+            }
+            .toggleStyle(.checkbox)
+        case .ios:
+            EmptyView()
         }
-        .toggleStyle(.checkbox)
     }
 
     private func compatibilityNotice(_ package: AppPackage) -> some View {
@@ -152,6 +181,18 @@ struct ContentView: View {
         }
         .padding(16)
     }
+
+    private func copyUDID(_ udid: String, for deviceID: Device.ID) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(udid, forType: .string)
+        copiedDeviceID = deviceID
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if copiedDeviceID == deviceID {
+                copiedDeviceID = nil
+            }
+        }
+    }
 }
 
 private struct PlatformLogo: View {
@@ -164,23 +205,49 @@ private struct PlatformLogo: View {
             .resizable()
             .scaledToFit()
             .foregroundStyle(logoColor)
-            .padding(platform == .android ? 1 : 2)
+            .padding(logoPadding)
             .accessibilityLabel(platform.rawValue)
+    }
+
+    private var logoPadding: CGFloat {
+        switch platform {
+        case .android: 1
+        case .ios: 2
+        case .harmonyOS: 1.5
+        }
     }
 
     private var logoColor: Color {
         guard isReady else { return .orange }
-        return platform == .android
-            ? Color(red: 0.24, green: 0.86, blue: 0.52)
-            : .primary
+        switch platform {
+        case .android:
+            return Color(red: 0.24, green: 0.86, blue: 0.52)
+        case .ios:
+            return .primary
+        case .harmonyOS:
+            return Color(red: 0.12, green: 0.48, blue: 0.98)
+        }
     }
 
     private var brandImage: Image {
-        let name = platform == .android ? "android" : "apple"
-        if let url = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "PlatformLogos"),
+        let resourceName: String
+        let fallbackSymbol: String
+        switch platform {
+        case .android:
+            resourceName = "android"
+            fallbackSymbol = "phone.fill"
+        case .ios:
+            resourceName = "apple"
+            fallbackSymbol = "apple.logo"
+        case .harmonyOS:
+            resourceName = "harmonyos"
+            fallbackSymbol = "hexagon.fill"
+        }
+
+        if let url = Bundle.main.url(forResource: resourceName, withExtension: "svg", subdirectory: "PlatformLogos"),
            let image = NSImage(contentsOf: url) {
             return Image(nsImage: image)
         }
-        return Image(systemName: platform == .android ? "phone.fill" : "apple.logo")
+        return Image(systemName: fallbackSymbol)
     }
 }

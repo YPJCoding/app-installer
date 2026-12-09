@@ -38,6 +38,23 @@ for bundled_tool in adb idevice_id ideviceinstaller; do
     }
 done
 
+# hdc 为可选内嵌工具：允许单架构（如仅 arm64），不伪造架构；缺失时不阻塞构建。
+HDC_BUNDLED=0
+hdc_source="$(locate_tool "hdc" || true)"
+if [[ -n "$hdc_source" ]]; then
+    cp -L "$hdc_source" "$BIN_DIR/hdc"
+    chmod 755 "$BIN_DIR/hdc"
+    hdc_archs="$(lipo -archs "$BIN_DIR/hdc" 2>/dev/null || echo "unknown")"
+    if [[ "$hdc_archs" == *arm64* && "$hdc_archs" == *x86_64* ]]; then
+        echo "已嵌入 hdc（Universal 2: $hdc_archs）"
+    else
+        echo "已嵌入 hdc（单架构: $hdc_archs，允许非 Universal 2）"
+    fi
+    HDC_BUNDLED=1
+else
+    echo "提示：未在 $VENDOR_DIR/bin/hdc 找到 hdc，跳过内嵌（运行时将自动查找本机 DevEco Studio / OpenHarmony SDK 或 PATH 中的 hdc）。"
+fi
+
 for ios_tool in idevice_id ideviceinstaller; do
     minos="$(vtool -show-build "$BIN_DIR/$ios_tool" | awk '/minos/{print $2}' | sort -Vu)"
     [[ "$minos" == "13.0" ]] || {
@@ -47,19 +64,36 @@ for ios_tool in idevice_id ideviceinstaller; do
     }
 done
 
-# Homebrew 的 iOS 工具依赖多组动态库。递归复制，并改成 App 内相对路径。
+# 递归复制非系统动态库（含 Homebrew iOS 工具及 hdc 可能依赖的库），并改成 App 内相对路径。
 queue=("$BIN_DIR/idevice_id" "$BIN_DIR/ideviceinstaller")
+if [[ "$HDC_BUNDLED" -eq 1 ]]; then
+    queue+=("$BIN_DIR/hdc")
+fi
 index=1
 while (( index <= ${#queue[@]} )); do
     target="${queue[$index]}"
     (( index += 1 ))
-    dependencies=("${(@f)$(otool -L "$target" | tail -n +2 | awk '{print $1}' | grep -E '^/(opt/homebrew|usr/local)/' || true)}")
+    dependencies=("${(@f)$(otool -L "$target" | awk '/^\t/ { sub(/^\t/, ""); sub(/ \(compatibility version .*/, ""); print }' | sort -u | grep -vE '^(/System/|/usr/lib/|@loader_path/|@executable_path/)' || true)}")
     for dependency in "${dependencies[@]}"; do
         [[ -n "$dependency" ]] || continue
         filename="${dependency:t}"
+        source_dep="$dependency"
+        if [[ "$dependency" == @rpath/* ]]; then
+            # 若为 @rpath 依赖，尝试从 Vendor/lib 或工具同级目录查找
+            for candidate in "$VENDOR_DIR/lib/$filename" "${hdc_source:h}/$filename" "${hdc_source:h}/../lib/$filename"; do
+                if [[ -f "$candidate" ]]; then
+                    source_dep="$candidate"
+                    break
+                fi
+            done
+        fi
+        [[ -f "$source_dep" ]] || {
+            echo "警告：跳过无法解析的动态库依赖 $dependency（来源：${target:t}）" >&2
+            continue
+        }
         destination="$LIB_DIR/$filename"
         if [[ ! -f "$destination" ]]; then
-            cp -L "$dependency" "$destination"
+            cp -L "$source_dep" "$destination"
             chmod 755 "$destination"
             queue+=("$destination")
         fi

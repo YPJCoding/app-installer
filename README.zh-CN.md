@@ -6,6 +6,8 @@ App Installer 是一款 macOS 应用，用于将 APK 安装到 Android 设备，
 
 ## 下载与安装
 
+首次给手机安装应用时，可先阅读[《APK / IPA 手机安装使用手册》](使用手册.md)，其中包含设备准备、App Installer、ADB 和 Apple Configurator 的完整操作步骤。
+
 App Installer 支持 macOS 13 及更高版本，一个 Universal 2 安装包同时支持 Apple Silicon 和 Intel Mac。
 
 - [下载最新版本](https://github.com/YPJCoding/app-installer/releases/latest/download/App-Installer-macOS13.dmg)

@@ -3,8 +3,23 @@ import Foundation
 enum DevicePlatform: String, Codable, Sendable {
     case android = "Android"
     case ios = "iOS"
+    case harmonyOS = "HarmonyOS"
 
-    var symbol: String { self == .android ? "phone.fill" : "iphone" }
+    var symbol: String {
+        switch self {
+        case .android: "phone.fill"
+        case .ios: "iphone"
+        case .harmonyOS: "hexagon.fill"
+        }
+    }
+
+    var packageTypeName: String {
+        switch self {
+        case .android: "Android APK"
+        case .ios: "iOS IPA"
+        case .harmonyOS: "HarmonyOS HAP"
+        }
+    }
 }
 
 struct Device: Identifiable, Hashable, Sendable {
@@ -13,6 +28,23 @@ struct Device: Identifiable, Hashable, Sendable {
     let platform: DevicePlatform
     let osVersion: String?
     let state: String
+    let udid: String?
+
+    init(
+        id: String,
+        name: String,
+        platform: DevicePlatform,
+        osVersion: String?,
+        state: String,
+        udid: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.osVersion = osVersion
+        self.state = state
+        self.udid = udid
+    }
 
     var isReady: Bool { state == "device" || state == "connected" }
     var subtitle: String {
@@ -24,17 +56,29 @@ struct Device: Identifiable, Hashable, Sendable {
 enum AppPackage: Equatable, Sendable {
     case apk(URL)
     case ipa(URL)
+    case hap(URL)
 
     var url: URL {
-        switch self { case .apk(let url), .ipa(let url): url }
+        switch self {
+        case .apk(let url), .ipa(let url), .hap(let url): url
+        }
     }
-    var platform: DevicePlatform { if case .apk = self { return .android }; return .ios }
+
+    var platform: DevicePlatform {
+        switch self {
+        case .apk: .android
+        case .ipa: .ios
+        case .hap: .harmonyOS
+        }
+    }
+
     var displayName: String { url.lastPathComponent }
 
     init?(url: URL) {
         switch url.pathExtension.lowercased() {
         case "apk": self = .apk(url)
         case "ipa": self = .ipa(url)
+        case "hap": self = .hap(url)
         default: return nil
         }
     }

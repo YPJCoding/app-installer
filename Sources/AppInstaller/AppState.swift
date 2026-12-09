@@ -9,12 +9,19 @@ final class AppState: ObservableObject {
     @Published var options = InstallOptions()
     @Published var phase: InstallPhase = .idle
     @Published var logs: [String] = []
-    @Published var statusMessage = "连接手机，然后选择或拖入 APK / IPA。"
+    @Published var statusMessage = "连接手机，然后选择或拖入 APK / IPA / HAP。"
     @Published var dependencyWarnings: [String] = []
 
     private let locator = ToolLocator()
     private let runner = CommandRunner()
+    private let harmonyService: HarmonyDeviceService
     private var isRefreshingDevices = false
+    private var baseDependencyWarnings: [String] = []
+    private var harmonyMissingWarning: String?
+
+    init() {
+        self.harmonyService = HarmonyDeviceService(locator: locator, runner: runner)
+    }
 
     var selectedDevice: Device? { devices.first { $0.id == selectedDeviceID } }
     var canInstall: Bool {
@@ -36,7 +43,7 @@ final class AppState: ObservableObject {
     func choosePackage() {
         let panel = NSOpenPanel()
         panel.title = "选择安装包"
-        panel.message = "支持 Android APK 与 iOS IPA。"
+        panel.message = "支持 Android APK、iOS IPA 与 HarmonyOS HAP。"
         panel.allowedContentTypes = [.data]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -45,10 +52,11 @@ final class AppState: ObservableObject {
 
     func accept(url: URL) {
         guard let value = AppPackage(url: url) else {
-            statusMessage = "不支持该文件，请选择 .apk 或 .ipa。"
+            statusMessage = "不支持该文件，请选择 .apk、.ipa 或 .hap。"
             return
         }
         package = value
+        updateVisibleWarnings()
         statusMessage = "已选择 \(value.displayName)"
         if let matching = devices.first(where: { $0.platform == value.platform && $0.isReady }) {
             selectedDeviceID = matching.id
@@ -63,23 +71,28 @@ final class AppState: ObservableObject {
             if showProgress, phase == .refreshing { phase = .idle }
         }
         if showProgress { phase = .refreshing }
+
         async let androidResult = discoverAndroid()
         async let iosResult = discoverIOS()
-        let (android, ios) = await (androidResult, iosResult)
-        let discoveredDevices = (android.devices + ios.devices).sorted {
+        async let harmonyResult = discoverHarmony()
+        let (android, ios, harmony) = await (androidResult, iosResult, harmonyResult)
+
+        let discoveredDevices = (android.devices + ios.devices + harmony.devices).sorted {
             if $0.platform.rawValue != $1.platform.rawValue {
                 return $0.platform.rawValue < $1.platform.rawValue
             }
             return $0.id < $1.id
         }
-        let discoveredWarnings = android.warnings + ios.warnings
+
+        baseDependencyWarnings = android.warnings + ios.warnings + harmony.warnings
+        harmonyMissingWarning = harmony.missingToolWarning
+        updateVisibleWarnings()
+
         let deviceListChanged = discoveredDevices != devices
-        let warningsChanged = discoveredWarnings != dependencyWarnings
         let previousSelection = selectedDeviceID
         let selectedDeviceWasRemoved = previousSelection != nil
             && !discoveredDevices.contains(where: { $0.id == previousSelection })
         if deviceListChanged { devices = discoveredDevices }
-        if warningsChanged { dependencyWarnings = discoveredWarnings }
         if selectedDeviceWasRemoved {
             resetInstallSession()
             selectedDeviceID = bestDeviceSelection()
@@ -100,11 +113,14 @@ final class AppState: ObservableObject {
         statusMessage = "正在安装，请保持设备连接…"
         let android = AndroidDeviceService(locator: locator, runner: runner)
         let ios = IOSDeviceService(locator: locator, runner: runner)
+        let harmony = harmonyService
+        let currentOptions = options
         Task {
             do {
                 let result = switch device.platform {
-                case .android: try await android.install(package, on: device, options: options)
+                case .android: try await android.install(package, on: device, options: currentOptions)
                 case .ios: try await ios.install(package, on: device)
+                case .harmonyOS: try await harmony.install(package, on: device, options: currentOptions)
                 }
                 appendOutput(result.output)
                 appendOutput(result.error)
@@ -127,24 +143,35 @@ final class AppState: ObservableObject {
 
     func clearPackage() {
         resetInstallSession()
-        statusMessage = "连接手机，然后选择或拖入 APK / IPA。"
+        statusMessage = "连接手机，然后选择或拖入 APK / IPA / HAP。"
     }
 
     private func resetInstallSession() {
         package = nil
         logs = []
         phase = .idle
+        updateVisibleWarnings()
+    }
+
+    private func updateVisibleWarnings() {
+        var warnings = baseDependencyWarnings
+        if package?.platform == .harmonyOS, let harmonyMissingWarning {
+            warnings.append(harmonyMissingWarning)
+        }
+        if warnings != dependencyWarnings {
+            dependencyWarnings = warnings
+        }
     }
 
     private func bestDeviceSelection() -> Device.ID? {
         if let package {
             return devices.first(where: { $0.platform == package.platform && $0.isReady })?.id
         }
-        return devices.first(where: \ .isReady)?.id ?? devices.first?.id
+        return devices.first(where: \.isReady)?.id ?? devices.first?.id
     }
 
     private func appendOutput(_ output: String) {
-        logs.append(contentsOf: output.split(whereSeparator: \ .isNewline).map(String.init))
+        logs.append(contentsOf: output.split(whereSeparator: \.isNewline).map(String.init))
     }
 
     private func discoverAndroid() async -> (devices: [Device], warnings: [String]) {
@@ -155,5 +182,19 @@ final class AppState: ObservableObject {
     private func discoverIOS() async -> (devices: [Device], warnings: [String]) {
         do { return (try await IOSDeviceService(locator: locator, runner: runner).devices(), []) }
         catch { return ([], [ErrorTranslator.message(for: error.localizedDescription)]) }
+    }
+
+    private func discoverHarmony() async -> (devices: [Device], warnings: [String], missingToolWarning: String?) {
+        do {
+            return (try await harmonyService.devices(), [], nil)
+        } catch let error as CommandError {
+            if case .executableMissing = error {
+                // 仅当用户选择 .hap 包时再展示 hdc 缺失提示，避免干扰纯 Android/iOS 用户
+                return ([], [], ErrorTranslator.message(for: error.localizedDescription))
+            }
+            return ([], [ErrorTranslator.message(for: error.localizedDescription)], nil)
+        } catch {
+            return ([], [ErrorTranslator.message(for: error.localizedDescription)], nil)
+        }
     }
 }
