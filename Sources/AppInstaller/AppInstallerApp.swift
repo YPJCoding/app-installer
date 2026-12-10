@@ -6,6 +6,12 @@ import Sparkle
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var openMainWindow: (() -> Void)?
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         let hasVisibleMainWindow = sender.windows.contains { $0.canBecomeMain && $0.isVisible && !$0.isMiniaturized }
         if !hasVisibleMainWindow {

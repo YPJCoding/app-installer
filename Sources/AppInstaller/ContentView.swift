@@ -113,12 +113,14 @@ struct ContentView: View {
             if state.package != nil {
                 HStack {
                     Button("移除", role: .cancel) { state.clearPackage() }
+                        .buttonStyle(.bordered)
                     Button { state.install() } label: {
                         if state.phase == .installing { ProgressView().controlSize(.small) }
                         Text(state.phase == .installing ? "正在安装" : "安装")
                     }
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(!state.canInstall)
+                    .buttonStyle(.borderedProminent).disabled(!state.canInstall)
                 }
+                .controlSize(.large)
             }
             Spacer(minLength: 20)
         }
